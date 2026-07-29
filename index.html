@@ -1,0 +1,1421 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Traductor de PDF · Vista dividida</title>
+
+<!-- ============================================================
+     LIBRERÍAS EXTERNAS (vía CDN)
+     - pdf.js: renderiza páginas PDF en <canvas> y extrae el texto
+     - jsPDF: genera el PDF traducido descargable
+     ============================================================ -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+
+<style>
+  :root{
+    --paper:#f7f4ec;
+    --paper-raised:#fffdf8;
+    --ink:#202b2c;
+    --ink-soft:#5c6b6d;
+    --ink-faint:#8b9695;
+    --line:#dcd5c2;
+    --line-strong:#c7bfa8;
+    --accent:#1f6f66;
+    --accent-dark:#154e48;
+    --accent-soft:#e2efec;
+    --amber:#a35d1f;
+    --amber-soft:#f6ead9;
+    --danger:#a33b3b;
+    --danger-soft:#f7e6e2;
+    --success:#2f7d52;
+    --success-soft:#e5f2ea;
+    --radius:10px;
+    --shadow:0 1px 2px rgba(32,43,44,.06), 0 4px 14px rgba(32,43,44,.05);
+    --left-w:48%;
+  }
+
+  *{box-sizing:border-box;}
+
+  html,body{
+    margin:0;padding:0;height:100%;
+    background:var(--paper);
+    color:var(--ink);
+    font-family:'Inter',system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+
+  body{display:flex;flex-direction:column;min-height:100vh;}
+
+  /* ---------- Cabecera ---------- */
+  header.app-header{
+    display:flex;align-items:center;justify-content:space-between;
+    gap:16px;flex-wrap:wrap;
+    padding:18px 28px;
+    border-bottom:1px solid var(--line);
+    background:var(--paper-raised);
+  }
+  .brand{display:flex;align-items:baseline;gap:10px;}
+  .brand h1{
+    font-family:'Source Serif 4',serif;
+    font-weight:600;font-size:22px;margin:0;letter-spacing:-.01em;
+  }
+  .brand span.tag{
+    font-family:'IBM Plex Mono',monospace;
+    font-size:11px;color:var(--ink-faint);
+    border:1px solid var(--line-strong);border-radius:20px;
+    padding:2px 9px;
+  }
+  .file-meta{
+    font-family:'IBM Plex Mono',monospace;font-size:12px;color:var(--ink-soft);
+    display:flex;gap:14px;align-items:center;flex-wrap:wrap;
+  }
+  .file-meta strong{color:var(--ink);font-weight:500;}
+  .btn-reset{
+    font-family:'Inter';font-size:13px;color:var(--ink-soft);
+    background:none;border:1px solid var(--line-strong);border-radius:8px;
+    padding:6px 12px;cursor:pointer;
+  }
+  .btn-reset:hover{background:var(--paper);color:var(--ink);}
+
+  /* ---------- Zona de carga ---------- */
+  #upload-screen{
+    flex:1;display:flex;align-items:center;justify-content:center;
+    padding:40px 20px;
+  }
+  .dropzone{
+    width:min(560px,92vw);
+    border:2px dashed var(--line-strong);
+    border-radius:16px;
+    padding:48px 32px;
+    text-align:center;
+    background:var(--paper-raised);
+    transition:border-color .15s ease, background .15s ease;
+  }
+  .dropzone.dragover{
+    border-color:var(--accent);
+    background:var(--accent-soft);
+  }
+  .dropzone .icon-circle{
+    width:56px;height:56px;border-radius:50%;
+    background:var(--accent-soft);color:var(--accent-dark);
+    display:flex;align-items:center;justify-content:center;
+    margin:0 auto 18px;font-size:24px;
+  }
+  .dropzone h2{
+    font-family:'Source Serif 4',serif;font-weight:600;
+    font-size:20px;margin:0 0 8px;
+  }
+  .dropzone p{color:var(--ink-soft);font-size:14px;margin:0 0 22px;line-height:1.5;}
+  .btn-primary{
+    font-family:'Inter';font-weight:500;font-size:14px;color:#fff;
+    background:var(--accent);border:none;border-radius:9px;
+    padding:11px 22px;cursor:pointer;
+  }
+  .btn-primary:hover{background:var(--accent-dark);}
+  .btn-primary:disabled{background:var(--ink-faint);cursor:not-allowed;}
+  .hint-small{font-size:12px;color:var(--ink-faint);margin-top:16px;}
+
+  /* ---------- Barra de mensajes (errores / avisos) ---------- */
+  #banner-stack{
+    position:fixed;top:16px;left:50%;transform:translateX(-50%);
+    z-index:1000;display:flex;flex-direction:column;gap:8px;
+    width:min(560px,92vw);
+  }
+  .banner{
+    display:flex;align-items:flex-start;gap:10px;
+    border-radius:10px;padding:12px 14px;font-size:13.5px;line-height:1.45;
+    box-shadow:var(--shadow);
+  }
+  .banner.error{background:var(--danger-soft);color:var(--danger);border:1px solid #e6c3ba;}
+  .banner.warning{background:var(--amber-soft);color:var(--amber);border:1px solid #e9cda3;}
+  .banner.success{background:var(--success-soft);color:var(--success);border:1px solid #bfe0cc;}
+  .banner.info{background:var(--accent-soft);color:var(--accent-dark);border:1px solid #bcdbd4;}
+  .banner button{
+    margin-left:auto;background:none;border:none;cursor:pointer;
+    color:inherit;font-size:15px;line-height:1;opacity:.6;
+  }
+  .banner button:hover{opacity:1;}
+
+  /* ---------- Barra de herramientas ---------- */
+  #toolbar{
+    display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+    padding:12px 28px;border-bottom:1px solid var(--line);
+    background:var(--paper-raised);
+  }
+  .toolbar-group{display:flex;align-items:center;gap:6px;}
+  .toolbar-sep{width:1px;align-self:stretch;background:var(--line);margin:0 4px;}
+  button.icon-btn{
+    width:32px;height:32px;border-radius:8px;border:1px solid var(--line-strong);
+    background:var(--paper-raised);cursor:pointer;color:var(--ink);
+    display:flex;align-items:center;justify-content:center;font-size:15px;
+  }
+  button.icon-btn:hover:not(:disabled){background:var(--accent-soft);border-color:var(--accent);}
+  button.icon-btn:disabled{opacity:.4;cursor:not-allowed;}
+  button.icon-btn svg, .btn-translate svg, .btn-export svg, .icon-circle svg{display:block;}
+  input#page-input{
+    width:52px;text-align:center;font-family:'IBM Plex Mono',monospace;
+    border:1px solid var(--line-strong);border-radius:8px;padding:6px 4px;font-size:13px;
+  }
+  .page-count-label{font-family:'IBM Plex Mono',monospace;font-size:13px;color:var(--ink-soft);}
+  select#lang-select{
+    font-family:'Inter';font-size:13px;border:1px solid var(--line-strong);
+    border-radius:8px;padding:7px 10px;background:var(--paper-raised);color:var(--ink);
+  }
+  .btn-translate, .btn-export{
+    font-family:'Inter';font-weight:500;font-size:13.5px;
+    border-radius:8px;padding:8px 16px;cursor:pointer;border:none;
+    display:flex;align-items:center;gap:7px;
+  }
+  .btn-translate{background:var(--accent);color:#fff;}
+  .btn-translate:hover:not(:disabled){background:var(--accent-dark);}
+  .btn-translate:disabled{background:var(--ink-faint);cursor:not-allowed;}
+  .btn-export{background:var(--paper-raised);color:var(--accent-dark);border:1px solid var(--accent);}
+  .btn-export:hover:not(:disabled){background:var(--accent-soft);}
+  .btn-export:disabled{opacity:.4;cursor:not-allowed;border-color:var(--line-strong);color:var(--ink-faint);}
+  .spinner-ring{
+    width:14px;height:14px;border-radius:50%;
+    border:2px solid rgba(255,255,255,.4);border-top-color:#fff;
+    animation:spin .7s linear infinite;
+  }
+  @keyframes spin{to{transform:rotate(360deg);}}
+
+  #progress-wrap{
+    display:none;align-items:center;gap:10px;margin-left:auto;
+    font-family:'IBM Plex Mono',monospace;font-size:12px;color:var(--ink-soft);
+  }
+  #progress-wrap.active{display:flex;}
+  #progress-bar-track{
+    width:140px;height:6px;border-radius:4px;background:var(--line);overflow:hidden;
+  }
+  #progress-bar-fill{height:100%;width:0%;background:var(--accent);transition:width .2s ease;}
+
+  /* ---------- Vista dividida (redimensionable) ---------- */
+  #split-view{
+    flex:1;display:flex;flex-direction:column;min-height:0;
+  }
+  #split-header, #split-rows{
+    display:grid;
+    grid-template-columns: var(--left-w) 8px 1fr;
+    column-gap:0;
+  }
+  #split-header{
+    position:sticky;top:0;z-index:5;background:var(--paper);border-bottom:1px solid var(--line);
+  }
+  .col-label{
+    font-family:'IBM Plex Mono',monospace;font-size:10.5px;letter-spacing:.08em;
+    text-transform:uppercase;color:var(--ink-soft);
+    padding:7px 24px;
+  }
+  #split-scroll{
+    flex:1;min-height:0;overflow-y:auto;background:var(--paper);
+    scroll-behavior:auto;
+  }
+  #split-rows{
+    row-gap:26px;
+    padding:20px 0 60px;
+    align-items:start;
+  }
+  #resizer{
+    grid-column:2; grid-row:1 / -1;
+    background:var(--line);cursor:col-resize;position:relative;
+    touch-action:none;
+  }
+  #resizer:hover, #resizer.active{background:var(--accent);}
+  #resizer::after{
+    content:'';position:absolute;left:50%;top:50%;
+    width:3px;height:34px;transform:translate(-50%,-50%);
+    border-left:1px solid rgba(255,255,255,.55);border-right:1px solid rgba(255,255,255,.55);
+  }
+  #split-header #resizer{grid-row:1;height:100%;}
+
+  .orig-cell{grid-column:1;padding:0 24px;min-width:0;}
+  .tr-cell{grid-column:3;padding:0 24px;min-width:0;}
+
+  .page-canvas-wrap{
+    position:relative;border:1px solid var(--line);border-radius:8px;
+    background:var(--paper-raised);box-shadow:var(--shadow);overflow:hidden;
+  }
+  .page-tag{
+    position:absolute;top:8px;left:10px;z-index:2;
+    font-family:'IBM Plex Mono',monospace;font-size:10.5px;color:var(--ink-faint);
+    background:rgba(255,253,248,.85);padding:1px 6px;border-radius:5px;
+  }
+  .page-canvas-wrap canvas{display:block;width:100%;height:auto;}
+  .page-placeholder{
+    display:flex;align-items:center;justify-content:center;
+    color:var(--ink-faint);font-size:12.5px;font-family:'IBM Plex Mono',monospace;
+    gap:8px;padding:60px 0;width:100%;
+  }
+
+  .tr-page-box{
+    position:relative;border:1px solid var(--line);border-radius:8px;
+    background:var(--paper-raised);box-shadow:var(--shadow);
+    padding:8px 0 20px;overflow:visible;
+  }
+  .tr-page-inner{width:100%;position:relative;}
+  .tr-empty{
+    display:flex;align-items:center;justify-content:center;
+    color:var(--ink-faint);font-size:12.5px;font-family:'IBM Plex Mono',monospace;
+    padding:60px 14px;text-align:center;
+  }
+  .tr-heading, .tr-para{
+    font-family:'Source Serif 4',serif;color:var(--ink);
+    margin:0;padding-right:6%;overflow-wrap:break-word;
+  }
+  .tr-heading{font-weight:600;line-height:1.3;}
+  .tr-para{font-weight:400;line-height:1.6;}
+  .tr-omitted-note{
+    font-family:'IBM Plex Mono',monospace;font-size:10px;color:var(--ink-faint);
+    padding:2px 14px 0;
+  }
+
+  @keyframes fadeIn{from{opacity:0;}to{opacity:1;}}
+  .page-canvas-wrap canvas, .tr-heading, .tr-para{animation:fadeIn .25s ease;}
+
+  #empty-translation{
+    text-align:center;color:var(--ink-faint);font-size:13.5px;
+    padding:60px 20px;font-family:'IBM Plex Mono',monospace;
+  }
+
+  /* ---------- Responsivo ---------- */
+  @media (max-width:760px){
+    header.app-header{padding:14px 16px;}
+    #toolbar{padding:10px 16px;}
+    .col-label{padding:6px 16px;}
+    .orig-cell, .tr-cell{padding:0 16px;}
+    #progress-wrap{width:100%;margin-left:0;order:10;}
+    #progress-bar-track{flex:1;}
+
+    #split-header, #split-rows{grid-template-columns:1fr;}
+    #resizer{display:none;}
+    .tr-cell{grid-column:1;margin-top:8px;}
+    #split-header .col-label:nth-child(3){display:none;}
+  }
+
+  .sr-only{
+    position:absolute;width:1px;height:1px;padding:0;margin:-1px;
+    overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;
+  }
+</style>
+</head>
+<body>
+
+<div id="banner-stack" aria-live="polite"></div>
+
+<!-- ============================================================
+     CABECERA
+     ============================================================ -->
+<header class="app-header">
+  <div class="brand">
+    <h1>Traductor de PDF</h1>
+    <span class="tag">vista dividida ajustable</span>
+    <span class="tag" id="direction-chip" title="El idioma de origen se detecta automáticamente (pensado para inglés → español)">AUTO → ES</span>
+  </div>
+  <div id="file-meta" class="file-meta" style="display:none;">
+    <span>Archivo: <strong id="meta-name">—</strong></span>
+    <span>Tamaño: <strong id="meta-size">—</strong></span>
+    <span>Páginas: <strong id="meta-pages">—</strong></span>
+    <button class="btn-reset" id="btn-reset">Cargar otro PDF</button>
+  </div>
+</header>
+
+<!-- ============================================================
+     PANTALLA DE CARGA (solo visible sin archivo cargado)
+     ============================================================ -->
+<div id="upload-screen">
+  <div class="dropzone" id="dropzone">
+    <div class="icon-circle">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3v12"/><path d="M7 8l5-5 5 5"/>
+        <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+      </svg>
+    </div>
+    <h2>Sube un archivo PDF</h2>
+    <p>Arrastra tu documento aquí o selecciónalo desde tu equipo. Se traduce automáticamente
+       (pensado para inglés → español), conservando párrafos, encabezados y omitiendo lo que se repite
+       en cada página.<br>Solo se admiten archivos con extensión .pdf</p>
+    <button class="btn-primary" id="btn-choose">Elegir archivo PDF</button>
+    <input type="file" id="file-input" accept="application/pdf,.pdf" class="sr-only">
+    <div class="hint-small" id="upload-status"></div>
+  </div>
+</div>
+
+<!-- ============================================================
+     BARRA DE HERRAMIENTAS (solo visible con archivo cargado)
+     ============================================================ -->
+<div id="toolbar" style="display:none;">
+  <div class="toolbar-group">
+    <button class="icon-btn" id="btn-prev" title="Página anterior" aria-label="Página anterior">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+    </button>
+    <input type="number" id="page-input" min="1" value="1" aria-label="Ir a la página">
+    <span class="page-count-label">/ <span id="page-total">0</span></span>
+    <button class="icon-btn" id="btn-next" title="Página siguiente" aria-label="Página siguiente">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+    </button>
+  </div>
+  <div class="toolbar-sep"></div>
+  <div class="toolbar-group">
+    <select id="lang-select" aria-label="Idioma de destino" title="Idioma de destino de la traducción">
+      <option value="es" selected>Español (recomendado)</option>
+      <option value="en">Inglés</option>
+      <option value="fr">Francés</option>
+      <option value="pt">Portugués</option>
+      <option value="de">Alemán</option>
+      <option value="it">Italiano</option>
+    </select>
+    <button class="btn-translate" id="btn-translate">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4 5h9M7 3v2m5 0c-1 5-4 8-8 10m3-6c1 2 3 3 5 4"/><path d="M14 21l4-9 4 9M15.5 18h5"/>
+      </svg>
+      <span id="translate-btn-label">Traducir documento</span>
+    </button>
+  </div>
+  <div class="toolbar-sep"></div>
+  <button class="btn-export" id="btn-export" disabled>
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 19h16"/>
+    </svg>
+    <span id="export-btn-label">Descargar PDF traducido</span>
+  </button>
+
+  <div id="progress-wrap">
+    <span id="progress-label">Traduciendo…</span>
+    <div id="progress-bar-track"><div id="progress-bar-fill"></div></div>
+    <span id="progress-pct">0%</span>
+  </div>
+</div>
+
+<!-- ============================================================
+     VISTA DIVIDIDA: original (izquierda) vs. traducción (derecha),
+     ambas alineadas por fila (una fila = una página) y con un
+     divisor arrastrable que reparte el ancho entre ambas columnas.
+     ============================================================ -->
+<div id="split-view" style="display:none;">
+  <div id="split-header">
+    <div class="col-label" style="grid-column:1">Documento original</div>
+    <div id="resizer" role="separator" aria-orientation="vertical" aria-label="Arrastra para redimensionar los paneles" title="Arrastra para ajustar el ancho"></div>
+    <div class="col-label" style="grid-column:3">Traducción</div>
+  </div>
+  <div id="split-scroll">
+    <div id="split-rows"></div>
+    <div id="empty-translation">
+      Todavía no hay traducción. Pulsa "Traducir documento" para generarla, conservando la
+      estructura y omitiendo lo que se repite en cada página.
+    </div>
+  </div>
+</div>
+
+<script>
+/* ================================================================
+   CONFIGURACIÓN INICIAL DE pdf.js
+   ================================================================ */
+if (window['pdfjsLib']) {
+  pdfjsLib.GlobalWorkerOptions.workerSrc =
+    'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+}
+
+/* ================================================================
+   LÍMITES DE ROBUSTEZ
+   ================================================================ */
+const LIMITS = {
+  MAX_RECOMMENDED_MB: 50,
+  MAX_RECOMMENDED_PAGES: 400,
+  RENDER_SCALE: 1.3,          // resolución de renderizado de cada página (canvas)
+  KEEP_RENDERED_CANVASES: 25, // canvases "vivos" simultáneos antes de liberar memoria
+  TRANSLATE_CHUNK_CHARS: 2000,// presupuesto de caracteres por llamada a la API
+};
+
+/* Nombres de idioma usados en las instrucciones a la API de traducción */
+const TARGET_LANG_NAMES = {
+  es: 'español (castellano neutro)',
+  en: 'inglés',
+  fr: 'francés',
+  pt: 'portugués',
+  de: 'alemán',
+  it: 'italiano',
+};
+const LANG_CODES = { es: 'ES', en: 'EN', fr: 'FR', pt: 'PT', de: 'DE', it: 'IT' };
+
+/* ================================================================
+   ESTADO GLOBAL DE LA APLICACIÓN
+   ================================================================ */
+const state = {
+  pdfDoc: null,
+  numPages: 0,
+  currentPage: 1,
+  fileName: '',
+  fileSize: 0,
+
+  pageDataCache: {},      // { numPagina: {pageWidthPt, pageHeightPt, blocks:[...]} } — extracción cruda
+  finalBlocksCache: {},   // { numPagina: [ {..., translatedText} ] } — bloques finales ya traducidos
+  repeatedSignatures: null, // Set<string> de encabezados/pies detectados como repetidos, o null si no analizado
+
+  isTranslating: false,
+  isExporting: false,
+  hadTranslationErrors: false,
+
+  renderedPages: [],      // páginas originales actualmente renderizadas (gestión de memoria)
+  translatedInners: {},   // { numPagina: elementoDOM .tr-page-inner } para recalcular tamaños al redimensionar
+
+  dragging: false,
+};
+
+/* ================================================================
+   REFERENCIAS AL DOM
+   ================================================================ */
+const el = {
+  uploadScreen: document.getElementById('upload-screen'),
+  dropzone: document.getElementById('dropzone'),
+  fileInput: document.getElementById('file-input'),
+  btnChoose: document.getElementById('btn-choose'),
+  uploadStatus: document.getElementById('upload-status'),
+  fileMeta: document.getElementById('file-meta'),
+  metaName: document.getElementById('meta-name'),
+  metaSize: document.getElementById('meta-size'),
+  metaPages: document.getElementById('meta-pages'),
+  btnReset: document.getElementById('btn-reset'),
+  toolbar: document.getElementById('toolbar'),
+
+  splitView: document.getElementById('split-view'),
+  splitScroll: document.getElementById('split-scroll'),
+  splitRows: document.getElementById('split-rows'),
+  resizer: document.getElementById('resizer'),
+  emptyTranslation: document.getElementById('empty-translation'),
+
+  btnPrev: document.getElementById('btn-prev'),
+  btnNext: document.getElementById('btn-next'),
+  pageInput: document.getElementById('page-input'),
+  pageTotal: document.getElementById('page-total'),
+  langSelect: document.getElementById('lang-select'),
+  directionChip: document.getElementById('direction-chip'),
+  btnTranslate: document.getElementById('btn-translate'),
+  translateLabel: document.getElementById('translate-btn-label'),
+  btnExport: document.getElementById('btn-export'),
+  exportLabel: document.getElementById('export-btn-label'),
+  progressWrap: document.getElementById('progress-wrap'),
+  progressLabel: document.getElementById('progress-label'),
+  progressFill: document.getElementById('progress-bar-fill'),
+  progressPct: document.getElementById('progress-pct'),
+  bannerStack: document.getElementById('banner-stack'),
+};
+
+/* ================================================================
+   UTILIDADES DE UI: banners de error / aviso / éxito / info
+   ================================================================ */
+function showBanner(message, type) {
+  const banner = document.createElement('div');
+  banner.className = 'banner ' + type;
+  const icon = type === 'error' ? '⚠' : type === 'warning' ? '!' : type === 'info' ? 'i' : '✓';
+  banner.innerHTML =
+    '<span>' + icon + '</span><span></span><button aria-label="Cerrar">×</button>';
+  banner.querySelector('span:nth-child(2)').textContent = message;
+  banner.querySelector('button').addEventListener('click', () => banner.remove());
+  el.bannerStack.appendChild(banner);
+  if (type !== 'error') {
+    setTimeout(() => banner.remove(), 7000);
+  }
+  return banner;
+}
+function showError(msg) { return showBanner(msg, 'error'); }
+function showWarning(msg) { return showBanner(msg, 'warning'); }
+function showSuccess(msg) { return showBanner(msg, 'success'); }
+function showInfo(msg) { return showBanner(msg, 'info'); }
+
+function formatBytes(bytes) {
+  if (bytes < 1024) return bytes + ' B';
+  const units = ['KB', 'MB', 'GB'];
+  let i = -1;
+  do { bytes /= 1024; i++; } while (bytes >= 1024 && i < units.length - 1);
+  return bytes.toFixed(1) + ' ' + units[i];
+}
+
+/* ================================================================
+   RESET COMPLETO
+   ================================================================ */
+function resetApp() {
+  state.pdfDoc = null;
+  state.numPages = 0;
+  state.currentPage = 1;
+  state.fileName = '';
+  state.fileSize = 0;
+  state.pageDataCache = {};
+  state.finalBlocksCache = {};
+  state.repeatedSignatures = null;
+  state.isTranslating = false;
+  state.isExporting = false;
+  state.hadTranslationErrors = false;
+  state.renderedPages = [];
+  state.translatedInners = {};
+
+  el.splitRows.innerHTML = '';
+  el.emptyTranslation.style.display = 'block';
+  el.fileInput.value = '';
+
+  el.uploadScreen.style.display = 'flex';
+  el.toolbar.style.display = 'none';
+  el.splitView.style.display = 'none';
+  el.fileMeta.style.display = 'none';
+  el.btnExport.disabled = true;
+  el.translateLabel.textContent = 'Traducir documento';
+  el.progressWrap.classList.remove('active');
+  document.documentElement.style.setProperty('--left-w', '48%');
+  el.splitView.style.setProperty('--left-w', '48%');
+}
+el.btnReset.addEventListener('click', resetApp);
+
+/* ================================================================
+   1) CARGA DE ARCHIVOS: click, input y drag-and-drop
+   ================================================================ */
+el.btnChoose.addEventListener('click', () => el.fileInput.click());
+el.fileInput.addEventListener('change', (e) => {
+  if (e.target.files && e.target.files[0]) handleIncomingFile(e.target.files[0]);
+});
+
+['dragenter', 'dragover'].forEach(evt => {
+  el.dropzone.addEventListener(evt, (e) => {
+    e.preventDefault(); e.stopPropagation();
+    el.dropzone.classList.add('dragover');
+  });
+});
+['dragleave', 'drop'].forEach(evt => {
+  el.dropzone.addEventListener(evt, (e) => {
+    e.preventDefault(); e.stopPropagation();
+    el.dropzone.classList.remove('dragover');
+  });
+});
+el.dropzone.addEventListener('drop', (e) => {
+  const files = e.dataTransfer.files;
+  if (files && files[0]) handleIncomingFile(files[0]);
+});
+
+function isValidPdf(file) {
+  const nameOk = file.name.toLowerCase().endsWith('.pdf');
+  const typeOk = file.type === 'application/pdf' || file.type === '';
+  return nameOk && typeOk;
+}
+
+function handleIncomingFile(file) {
+  if (!isValidPdf(file)) {
+    showError('"' + file.name + '" no es un archivo PDF válido. Selecciona un archivo con extensión .pdf.');
+    return;
+  }
+
+  state.fileName = file.name;
+  state.fileSize = file.size;
+
+  const sizeMB = file.size / (1024 * 1024);
+  if (sizeMB > LIMITS.MAX_RECOMMENDED_MB) {
+    showWarning(
+      'Este archivo pesa ' + sizeMB.toFixed(1) + ' MB. La carga inicial puede tardar un poco más de lo habitual.'
+    );
+  }
+
+  el.uploadStatus.textContent = 'Leyendo archivo…';
+  el.btnChoose.disabled = true;
+
+  const reader = new FileReader();
+  reader.onerror = () => {
+    el.btnChoose.disabled = false;
+    el.uploadStatus.textContent = '';
+    showError('No se pudo leer el archivo desde tu equipo. Inténtalo de nuevo.');
+  };
+  reader.onload = () => {
+    loadPdfFromArrayBuffer(reader.result);
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+/* ================================================================
+   2) CARGA DEL DOCUMENTO CON pdf.js
+   ================================================================ */
+function loadPdfFromArrayBuffer(arrayBuffer) {
+  if (!window.pdfjsLib) {
+    showError('No se pudo inicializar el motor de PDF. Revisa tu conexión e intenta recargar la página.');
+    el.btnChoose.disabled = false;
+    el.uploadStatus.textContent = '';
+    return;
+  }
+
+  const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
+
+  loadingTask.promise.then((pdfDoc) => {
+    state.pdfDoc = pdfDoc;
+    state.numPages = pdfDoc.numPages;
+    el.btnChoose.disabled = false;
+    el.uploadStatus.textContent = '';
+
+    if (state.numPages > LIMITS.MAX_RECOMMENDED_PAGES) {
+      showWarning(
+        'El documento tiene ' + state.numPages + ' páginas. Las páginas originales se ' +
+        'renderizan de forma perezosa (solo al hacer scroll) para mantener la app fluida.'
+      );
+    }
+
+    enterDocumentView();
+  }).catch((err) => {
+    el.btnChoose.disabled = false;
+    el.uploadStatus.textContent = '';
+    handlePdfLoadError(err);
+  });
+}
+
+function handlePdfLoadError(err) {
+  const name = err && err.name ? err.name : '';
+  if (name === 'PasswordException') {
+    showError('Este PDF está protegido con contraseña. Elimina la protección o usa una versión sin contraseña e inténtalo de nuevo.');
+  } else if (name === 'InvalidPDFException') {
+    showError('El archivo parece estar dañado o no es un PDF válido. Prueba con otro archivo.');
+  } else {
+    showError('No se pudo abrir el PDF (' + (err && err.message ? err.message : 'error desconocido') + '). Intenta con otro archivo.');
+  }
+}
+
+/* ================================================================
+   3) CONSTRUCCIÓN DE LA VISTA (una vez cargado el PDF)
+   Cada página genera UNA fila del grid con dos celdas: la celda
+   original (columna 1) y la celda de traducción (columna 3). Al
+   insertarlas en ese orden, el auto-posicionamiento del grid las
+   alinea automáticamente en la misma fila, por lo que ambas quedan
+   siempre a la misma altura relativa dentro del documento.
+   ================================================================ */
+function enterDocumentView() {
+  el.uploadScreen.style.display = 'none';
+  el.toolbar.style.display = 'flex';
+  el.splitView.style.display = 'flex';
+  el.fileMeta.style.display = 'flex';
+
+  el.metaName.textContent = state.fileName;
+  el.metaSize.textContent = formatBytes(state.fileSize);
+  el.metaPages.textContent = state.numPages;
+  el.pageTotal.textContent = state.numPages;
+  el.pageInput.max = state.numPages;
+  el.pageInput.value = 1;
+
+  buildRows();
+  setupLazyRendering();
+  setupScrollTracking();
+  setupResizer();
+  state.currentPage = 1;
+  updateNavButtons();
+}
+
+function buildRows() {
+  el.splitRows.innerHTML = '';
+  el.emptyTranslation.style.display = 'none';
+
+  const frag = document.createDocumentFragment();
+  for (let i = 1; i <= state.numPages; i++) {
+    const origCell = document.createElement('div');
+    origCell.className = 'orig-cell';
+    origCell.innerHTML =
+      '<div class="page-canvas-wrap" data-page="' + i + '" style="min-height:280px;">' +
+      '<span class="page-tag">Pág. ' + i + '</span>' +
+      '<div class="page-placeholder"><span class="spinner-ring" style="border-color:#c7bfa8;border-top-color:#5c6b6d;"></span> preparando página…</div>' +
+      '</div>';
+    frag.appendChild(origCell);
+
+    const trCell = document.createElement('div');
+    trCell.className = 'tr-cell';
+    trCell.dataset.page = i;
+    trCell.innerHTML =
+      '<div class="tr-page-box"><span class="page-tag">Pág. ' + i + '</span>' +
+      '<div class="tr-empty">Sin traducir todavía.</div></div>';
+    frag.appendChild(trCell);
+  }
+  el.splitRows.appendChild(frag);
+}
+
+/* ================================================================
+   4) RENDERIZADO PEREZOSO DE PÁGINAS ORIGINALES
+   ================================================================ */
+function setupLazyRendering() {
+  const blocks = el.splitRows.querySelectorAll('.page-canvas-wrap');
+  const observer = new IntersectionObserver((entries) => {
+    entries.forEach((entry) => {
+      const pageNum = parseInt(entry.target.dataset.page, 10);
+      if (entry.isIntersecting && !entry.target.dataset.rendered) {
+        renderOriginalPage(pageNum, entry.target);
+      }
+    });
+  }, { root: el.splitScroll, rootMargin: '600px 0px', threshold: 0.01 });
+
+  blocks.forEach((b) => observer.observe(b));
+}
+
+function renderOriginalPage(pageNum, wrapEl) {
+  if (!state.pdfDoc) return;
+  wrapEl.dataset.rendered = 'pending';
+
+  state.pdfDoc.getPage(pageNum).then((page) => {
+    const viewport = page.getViewport({ scale: LIMITS.RENDER_SCALE });
+    const canvas = document.createElement('canvas');
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+    const ctx = canvas.getContext('2d');
+
+    const placeholder = wrapEl.querySelector('.page-placeholder');
+
+    page.render({ canvasContext: ctx, viewport }).promise.then(() => {
+      if (placeholder) placeholder.remove();
+      wrapEl.appendChild(canvas);
+      wrapEl.dataset.rendered = 'true';
+
+      state.renderedPages.push(pageNum);
+      if (state.renderedPages.length > LIMITS.KEEP_RENDERED_CANVASES) {
+        const oldPage = state.renderedPages.shift();
+        if (oldPage !== pageNum) unloadOriginalPage(oldPage);
+      }
+    }).catch(() => {
+      if (placeholder) {
+        placeholder.innerHTML = '<span style="color:var(--danger)">No se pudo renderizar esta página.</span>';
+      }
+      wrapEl.dataset.rendered = '';
+    });
+  }).catch(() => {
+    const placeholder = wrapEl.querySelector('.page-placeholder');
+    if (placeholder) {
+      placeholder.innerHTML = '<span style="color:var(--danger)">Página ilegible.</span>';
+    }
+  });
+}
+
+function unloadOriginalPage(pageNum) {
+  const wrap = el.splitRows.querySelector('.page-canvas-wrap[data-page="' + pageNum + '"]');
+  if (!wrap) return;
+  const canvas = wrap.querySelector('canvas');
+  if (!canvas) return;
+  const height = canvas.height;
+  canvas.remove();
+  delete wrap.dataset.rendered;
+  const placeholder = document.createElement('div');
+  placeholder.className = 'page-placeholder';
+  placeholder.style.minHeight = Math.min(height, 500) + 'px';
+  placeholder.innerHTML = '<span>página liberada de memoria — vuelve a hacer scroll para verla</span>';
+  wrap.appendChild(placeholder);
+}
+
+/* ================================================================
+   5) EXTRACCIÓN ESTRUCTURADA DE TEXTO CON POSICIÓN
+   ------------------------------------------------------------------
+   Igual que antes se agrupan los fragmentos de pdf.js en líneas y
+   luego en bloques "heading" / "para", pero ahora también se
+   conserva, por bloque: la posición horizontal (x0), la posición
+   vertical de inicio y fin (yTop/yBottom, en puntos PDF) y el
+   tamaño de letra promedio. Con esto se puede reconstruir, en el
+   panel de traducción, una indentación, un tamaño de letra y un
+   espaciado proporcionales a los del documento original.
+   ================================================================ */
+function extractPageBlocks(pageNum) {
+  if (state.pageDataCache[pageNum]) {
+    return Promise.resolve(state.pageDataCache[pageNum]);
+  }
+  return state.pdfDoc.getPage(pageNum).then((page) => {
+    const baseViewport = page.getViewport({ scale: 1 });
+    const pageWidthPt = baseViewport.width;
+    const pageHeightPt = baseViewport.height;
+
+    return page.getTextContent().then((content) => {
+      const items = content.items.filter((it) => it.str && it.str.trim().length);
+
+      if (!items.length) {
+        const data = {
+          pageWidthPt, pageHeightPt,
+          blocks: [{ type: 'para', text: '(Esta página no contiene texto extraíble — puede ser una imagen escaneada.)', x0: 0, yTop: pageHeightPt, yBottom: pageHeightPt, avgSize: 12 }]
+        };
+        state.pageDataCache[pageNum] = data;
+        return data;
+      }
+
+      // 1) Agrupar fragmentos en líneas según su coordenada Y
+      const lines = [];
+      let current = null;
+      items.forEach((item) => {
+        const y = item.transform[5];
+        const x = item.transform[4];
+        const size = Math.abs(item.transform[0]) || 10;
+        if (current && Math.abs(current.y - y) < 3) {
+          current.text += item.str;
+          current.sizes.push(size);
+          current.x0 = Math.min(current.x0, x);
+        } else {
+          if (current) lines.push(current);
+          current = { y, x0: x, text: item.str, sizes: [size] };
+        }
+      });
+      if (current) lines.push(current);
+
+      // 2) Salto vertical típico y tamaño de letra medio, para detectar
+      //    encabezados y cortes de párrafo
+      const gaps = [];
+      for (let i = 1; i < lines.length; i++) gaps.push(Math.abs(lines[i - 1].y - lines[i].y));
+      const sortedGaps = gaps.slice().sort((a, b) => a - b);
+      const medianGap = sortedGaps.length ? sortedGaps[Math.floor(sortedGaps.length / 2)] : 14;
+      const avgSizeAll = lines.reduce((s, l) => s + (l.sizes.reduce((a, b) => a + b, 0) / l.sizes.length), 0) / lines.length;
+
+      lines.forEach((l, i) => {
+        l.text = l.text.replace(/\s+/g, ' ').trim();
+        l.avgSize = l.sizes.reduce((a, b) => a + b, 0) / l.sizes.length;
+        l.isHeading = l.avgSize > avgSizeAll * 1.22 && l.text.length > 0 && l.text.length < 90;
+        const gapBefore = i === 0 ? 0 : Math.abs(lines[i - 1].y - l.y);
+        l.paragraphBreak = i > 0 && gapBefore > medianGap * 1.6;
+      });
+
+      // 3) Agrupar líneas en bloques, conservando posición y tamaño
+      const validLines = lines.filter((l) => l.text.length > 0);
+      const blocks = [];
+      let cur = null;
+      function pushCur() {
+        if (!cur) return;
+        blocks.push({
+          type: cur.type, text: cur.text, x0: cur.x0,
+          yTop: cur.yTop, yBottom: cur.yBottom,
+          avgSize: cur.sizes.reduce((a, b) => a + b, 0) / cur.sizes.length,
+        });
+        cur = null;
+      }
+      validLines.forEach((l) => {
+        if (l.isHeading) {
+          pushCur();
+          blocks.push({ type: 'heading', text: l.text, x0: l.x0, yTop: l.y, yBottom: l.y, avgSize: l.avgSize });
+        } else if (!cur || l.paragraphBreak) {
+          pushCur();
+          cur = { type: 'para', text: l.text, x0: l.x0, yTop: l.y, yBottom: l.y, sizes: [l.avgSize] };
+        } else {
+          cur.text += ' ' + l.text;
+          cur.yBottom = l.y;
+          cur.x0 = Math.min(cur.x0, l.x0);
+          cur.sizes.push(l.avgSize);
+        }
+      });
+      pushCur();
+
+      const finalBlocks = blocks.length ? blocks : [{ type: 'para', text: '(Esta página no contiene texto extraíble.)', x0: 0, yTop: pageHeightPt, yBottom: pageHeightPt, avgSize: 12 }];
+      const data = { pageWidthPt, pageHeightPt, blocks: finalBlocks };
+      state.pageDataCache[pageNum] = data;
+      return data;
+    });
+  });
+}
+
+/* ================================================================
+   6) DETECCIÓN DE ENCABEZADOS / PIES DE PÁGINA REPETIDOS
+   ------------------------------------------------------------------
+   Se observan únicamente los bloques que están en los bordes de
+   cada página (los dos primeros y los dos últimos): ahí es donde
+   viven los encabezados, pies de página, numeración y marcas de
+   agua. Si un mismo texto (normalizando espacios y sustituyendo
+   los números por "#", para que "Página 3" y "Página 4" cuenten
+   como el mismo patrón) aparece en el borde de una proporción
+   suficiente de páginas, se considera una marca repetida del PDF
+   y se excluye de la traducción y de la exportación.
+   ================================================================ */
+function normalizeSig(text) {
+  return text.toLowerCase().trim().replace(/\d+/g, '#').replace(/\s+/g, ' ');
+}
+
+function detectRepeatedSignatures(pagesData, total) {
+  if (total < 3) return new Set();
+  const freq = new Map(); // signature -> Set(páginas)
+  for (let i = 1; i <= total; i++) {
+    const blocks = pagesData[i].blocks;
+    const edgeIdxs = new Set([0, 1, blocks.length - 1, blocks.length - 2]);
+    edgeIdxs.forEach((idx) => {
+      if (idx < 0 || idx >= blocks.length) return;
+      const sig = normalizeSig(blocks[idx].text);
+      if (sig.replace(/#/g, '').trim().length < 2) return; // evita firmas triviales (solo números)
+      if (!freq.has(sig)) freq.set(sig, new Set());
+      freq.get(sig).add(i);
+    });
+  }
+  const threshold = Math.max(3, Math.ceil(total * 0.4));
+  const repeated = new Set();
+  freq.forEach((pagesSet, sig) => { if (pagesSet.size >= threshold) repeated.add(sig); });
+  return repeated;
+}
+
+/* A partir de los bloques crudos de una página, quita los marcados
+   como repetidos y recalcula el espacio vertical antes de cada
+   bloque restante (para que la posición proporcional en el panel
+   de traducción no herede huecos de bloques que ya no están). */
+function buildDisplayBlocks(data, repeatedSignatures) {
+  const kept = data.blocks.filter((b) => !repeatedSignatures.has(normalizeSig(b.text)));
+  let prevBottom = null;
+  return kept.map((b, idx) => {
+    let gapBeforePt;
+    if (idx === 0) {
+      gapBeforePt = Math.max(0, data.pageHeightPt - b.yTop);
+    } else {
+      gapBeforePt = Math.max(0, Math.abs(prevBottom - b.yTop));
+    }
+    prevBottom = b.yBottom;
+    return Object.assign({}, b, { gapBeforePt });
+  });
+}
+
+/* ================================================================
+   7) TRADUCCIÓN REAL VÍA LA API DE CLAUDE
+   ------------------------------------------------------------------
+   Se agrupan los bloques de cada página en lotes de hasta ~2000
+   caracteres (para mantenerse cómodamente por debajo del límite de
+   salida de la API) y se piden traducidos como un arreglo JSON, en
+   el mismo orden. Si un lote falla o la respuesta no es JSON válido
+   (por ejemplo por truncamiento), se divide en dos mitades y se
+   reintenta recursivamente, hasta llegar a bloques individuales.
+   ================================================================ */
+async function callClaudeTranslate(texts, targetLang) {
+  const langName = TARGET_LANG_NAMES[targetLang] || targetLang;
+  const system =
+    'Eres un motor de traducción profesional para un traductor de documentos PDF. ' +
+    'Detecta automáticamente el idioma de origen del texto (probablemente inglés) y tradúcelo al ' + langName + '. ' +
+    'Conserva el significado, el tono, los términos técnicos y los nombres propios. ' +
+    'No agregues comentarios, notas, explicaciones ni texto adicional. ' +
+    'Responde ÚNICAMENTE con un arreglo JSON de cadenas de texto, con exactamente la misma cantidad ' +
+    'de elementos y en el mismo orden que el arreglo de entrada, sin bloques de código ni ningún otro texto.';
+
+  const response = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: 'claude-sonnet-4-6',
+      max_tokens: 1000,
+      system: system,
+      messages: [{ role: 'user', content: JSON.stringify(texts) }],
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error('HTTP ' + response.status);
+  }
+  const data = await response.json();
+  const textOut = (data.content || []).map((b) => b.text || '').join('');
+  const cleaned = textOut.replace(/^```json\s*|^```\s*|```$/g, '').trim();
+  let parsed;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch (e) {
+    throw new Error('Respuesta no es JSON válido');
+  }
+  if (!Array.isArray(parsed) || parsed.length !== texts.length) {
+    throw new Error('Formato de respuesta inesperado');
+  }
+  return parsed;
+}
+
+async function translateChunkRecursive(chunk, targetLang, depth) {
+  const texts = chunk.map((b) => b.text);
+  try {
+    const translated = await callClaudeTranslate(texts, targetLang);
+    return chunk.map((b, i) => Object.assign({}, b, { translatedText: translated[i] != null ? translated[i] : b.text }));
+  } catch (e) {
+    if (chunk.length > 1 && depth < 5) {
+      const mid = Math.ceil(chunk.length / 2);
+      const left = await translateChunkRecursive(chunk.slice(0, mid), targetLang, depth + 1);
+      const right = await translateChunkRecursive(chunk.slice(mid), targetLang, depth + 1);
+      return left.concat(right);
+    }
+    // Bloque individual: un último reintento antes de rendirse
+    try {
+      const translated2 = await callClaudeTranslate(texts, targetLang);
+      return chunk.map((b, i) => Object.assign({}, b, { translatedText: translated2[i] != null ? translated2[i] : b.text }));
+    } catch (e2) {
+      state.hadTranslationErrors = true;
+      return chunk.map((b) => Object.assign({}, b, { translatedText: b.text }));
+    }
+  }
+}
+
+function chunkBlocksByBudget(blocks, maxChars) {
+  const chunks = [];
+  let cur = [];
+  let curLen = 0;
+  blocks.forEach((b) => {
+    const len = b.text.length;
+    if (cur.length && curLen + len > maxChars) {
+      chunks.push(cur);
+      cur = [];
+      curLen = 0;
+    }
+    cur.push(b);
+    curLen += len;
+  });
+  if (cur.length) chunks.push(cur);
+  return chunks;
+}
+
+async function translatePageBlocks(displayBlocks, targetLang) {
+  if (!displayBlocks.length) return [];
+  const chunks = chunkBlocksByBudget(displayBlocks, LIMITS.TRANSLATE_CHUNK_CHARS);
+  const out = [];
+  for (const chunk of chunks) {
+    const translatedChunk = await translateChunkRecursive(chunk, targetLang, 0);
+    out.push.apply(out, translatedChunk);
+  }
+  return out;
+}
+
+/* ================================================================
+   8) ORQUESTACIÓN DE LA TRADUCCIÓN COMPLETA DEL DOCUMENTO
+   Fase 1: extraer texto + posición de todas las páginas.
+   Fase 2: detectar encabezados/pies repetidos (una sola vez).
+   Fase 3: traducir página por página y renderizar de forma incremental.
+   ================================================================ */
+el.langSelect.addEventListener('change', () => {
+  el.directionChip.textContent = 'AUTO → ' + (LANG_CODES[el.langSelect.value] || el.langSelect.value.toUpperCase());
+});
+
+el.btnTranslate.addEventListener('click', () => {
+  if (state.isTranslating || !state.pdfDoc) return;
+  translateWholeDocument(el.langSelect.value);
+});
+
+async function translateWholeDocument(targetLang) {
+  state.isTranslating = true;
+  state.hadTranslationErrors = false;
+  el.btnTranslate.disabled = true;
+  el.progressWrap.classList.add('active');
+
+  const total = state.numPages;
+
+  try {
+    // --- Fase 1: extracción (solo si no se hizo antes) ---
+    const pending = [];
+    for (let i = 1; i <= total; i++) if (!state.pageDataCache[i]) pending.push(i);
+    if (pending.length) {
+      el.translateLabel.innerHTML = '<span class="spinner-ring"></span> Analizando…';
+      el.progressLabel.textContent = 'Analizando estructura';
+      let doneExtract = 0;
+      for (const i of pending) {
+        await extractPageBlocks(i);
+        doneExtract++;
+        setProgress(doneExtract / pending.length);
+      }
+    }
+
+    // --- Fase 2: detectar encabezados/pies repetidos (solo una vez) ---
+    if (!state.repeatedSignatures) {
+      state.repeatedSignatures = detectRepeatedSignatures(state.pageDataCache, total);
+      if (state.repeatedSignatures.size) {
+        showInfo(
+          'Se detectaron ' + state.repeatedSignatures.size + ' línea(s) que se repiten en el encabezado o pie de ' +
+          'cada página (por ejemplo, títulos de sección fijos o numeración). Se omitirán de la traducción.'
+        );
+      }
+    }
+
+    // --- Fase 3: traducir página por página ---
+    el.translateLabel.innerHTML = '<span class="spinner-ring"></span> Traduciendo…';
+    el.progressLabel.textContent = 'Traduciendo';
+    let done = 0;
+    setProgress(0);
+
+    for (let i = 1; i <= total; i++) {
+      const data = state.pageDataCache[i];
+      const displayBlocks = buildDisplayBlocks(data, state.repeatedSignatures);
+      const translatedBlocks = await translatePageBlocks(displayBlocks, targetLang);
+      state.finalBlocksCache[i] = translatedBlocks;
+      renderTranslatedRow(i, data, translatedBlocks);
+      done++;
+      setProgress(done / total);
+    }
+
+    el.btnExport.disabled = false;
+    if (state.hadTranslationErrors) {
+      showWarning('El documento se tradujo, pero algunos fragmentos no se pudieron traducir y se dejaron en su idioma original.');
+    } else {
+      showSuccess('Traducción completada para las ' + total + ' páginas, conservando la estructura del original.');
+    }
+  } catch (err) {
+    showError('Ocurrió un error inesperado durante la traducción: ' + (err && err.message ? err.message : 'error desconocido') + '.');
+  } finally {
+    state.isTranslating = false;
+    el.btnTranslate.disabled = false;
+    el.translateLabel.textContent = 'Volver a traducir';
+    el.progressWrap.classList.remove('active');
+  }
+}
+
+function setProgress(fraction) {
+  const pct = Math.round(Math.max(0, Math.min(1, fraction)) * 100);
+  el.progressFill.style.width = pct + '%';
+  el.progressPct.textContent = pct + '%';
+}
+
+/* ================================================================
+   9) RENDERIZADO PROPORCIONAL DEL PANEL TRADUCIDO
+   ------------------------------------------------------------------
+   Cada bloque traducido se dibuja con:
+     - un margen izquierdo en % (relativo al ancho de página) que
+       reproduce la indentación original,
+     - un tamaño de letra y un espacio superior calculados como
+       proporción del ancho de página y convertidos a píxeles según
+       el ancho REAL de la columna en cada momento (no un valor
+       fijo), por lo que se reescalan solos si el panel se
+       redimensiona.
+   Como las columnas se pueden redimensionar de forma independiente,
+   no es posible mantener una posición en píxeles absolutos idéntica
+   a la del original; lo que se conserva es la posición y el tamaño
+   RELATIVOS dentro de cada página, que es lo que realmente permite
+   comparar "esto es un título", "esto está sangrado", etc.
+   ================================================================ */
+function renderTranslatedRow(pageNum, data, displayBlocks) {
+  const cell = el.splitRows.querySelector('.tr-cell[data-page="' + pageNum + '"]');
+  if (!cell) return;
+
+  const box = document.createElement('div');
+  box.className = 'tr-page-box';
+  box.innerHTML = '<span class="page-tag">Pág. ' + pageNum + '</span>';
+
+  const inner = document.createElement('div');
+  inner.className = 'tr-page-inner';
+
+  if (!displayBlocks.length) {
+    const empty = document.createElement('div');
+    empty.className = 'tr-empty';
+    empty.textContent = '(Sin contenido traducible en esta página.)';
+    inner.appendChild(empty);
+  } else {
+    displayBlocks.forEach((b) => {
+      const node = document.createElement(b.type === 'heading' ? 'h3' : 'p');
+      node.className = b.type === 'heading' ? 'tr-heading' : 'tr-para';
+      // Proporciones respecto al ancho de página (se convierten a px al aplicar el layout)
+      node.dataset.fontPct = String(Math.min(9, Math.max(1.6, (b.avgSize / data.pageWidthPt) * 100)));
+      node.dataset.gapPct = String(Math.min(16, (b.gapBeforePt / data.pageWidthPt) * 100));
+      node.style.marginLeft = Math.min(42, Math.max(0, (b.x0 / data.pageWidthPt) * 100)).toFixed(2) + '%';
+      node.textContent = b.translatedText != null ? b.translatedText : b.text;
+      inner.appendChild(node);
+    });
+  }
+
+  box.appendChild(inner);
+  cell.innerHTML = '';
+  cell.appendChild(box);
+
+  state.translatedInners[pageNum] = inner;
+  applyProportionalSizing(inner);
+}
+
+/* Convierte las proporciones (% de ancho de página) guardadas en
+   cada bloque a tamaños en píxeles, según el ancho actual de su
+   contenedor. Se vuelve a llamar cada vez que cambia el ancho de
+   la columna (al arrastrar el divisor o al redimensionar la
+   ventana), para que el texto traducido se reescale igual que lo
+   haría una página real. */
+function applyProportionalSizing(inner) {
+  const width = inner.clientWidth || 1;
+  const children = inner.children;
+  for (let i = 0; i < children.length; i++) {
+    const node = children[i];
+    if (!node.dataset || node.dataset.fontPct === undefined) continue;
+    const fontPx = (parseFloat(node.dataset.fontPct) / 100) * width;
+    const gapPx = (parseFloat(node.dataset.gapPct) / 100) * width;
+    node.style.fontSize = Math.max(9, fontPx).toFixed(1) + 'px';
+    node.style.marginTop = Math.max(2, gapPx).toFixed(1) + 'px';
+  }
+}
+
+function recomputeAllProportionalSizing() {
+  Object.keys(state.translatedInners).forEach((pageNum) => {
+    applyProportionalSizing(state.translatedInners[pageNum]);
+  });
+}
+
+let resizeRaf = null;
+function scheduleResizeRecalc() {
+  if (resizeRaf) return;
+  resizeRaf = requestAnimationFrame(() => {
+    resizeRaf = null;
+    recomputeAllProportionalSizing();
+  });
+}
+window.addEventListener('resize', scheduleResizeRecalc);
+
+/* ================================================================
+   10) DIVISOR ARRASTRABLE ENTRE LOS DOS PANELES
+   ================================================================ */
+function setupResizer() {
+  let dragging = false;
+
+  function clampPct(pct) { return Math.min(78, Math.max(22, pct)); }
+
+  function onPointerDown(e) {
+    dragging = true;
+    state.dragging = true;
+    el.resizer.classList.add('active');
+    el.resizer.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  }
+  function onPointerMove(e) {
+    if (!dragging) return;
+    const rect = el.splitRows.getBoundingClientRect();
+    const pct = clampPct(((e.clientX - rect.left) / rect.width) * 100);
+    el.splitView.style.setProperty('--left-w', pct.toFixed(2) + '%');
+    scheduleResizeRecalc();
+  }
+  function onPointerUp(e) {
+    if (!dragging) return;
+    dragging = false;
+    state.dragging = false;
+    el.resizer.classList.remove('active');
+    try { el.resizer.releasePointerCapture(e.pointerId); } catch (err) {}
+  }
+
+  el.resizer.addEventListener('pointerdown', onPointerDown);
+  el.resizer.addEventListener('pointermove', onPointerMove);
+  el.resizer.addEventListener('pointerup', onPointerUp);
+  el.resizer.addEventListener('pointercancel', onPointerUp);
+
+  // Doble clic para restablecer la proporción 50/50
+  el.resizer.addEventListener('dblclick', () => {
+    el.splitView.style.setProperty('--left-w', '48%');
+    scheduleResizeRecalc();
+  });
+}
+
+/* ================================================================
+   11) NAVEGACIÓN DE PÁGINAS
+   ================================================================ */
+function updateNavButtons() {
+  el.btnPrev.disabled = state.currentPage <= 1;
+  el.btnNext.disabled = state.currentPage >= state.numPages;
+  el.pageInput.value = state.currentPage;
+}
+
+function goToPage(n) {
+  n = Math.max(1, Math.min(state.numPages, n));
+  state.currentPage = n;
+  updateNavButtons();
+  const origWrap = el.splitRows.querySelector('.page-canvas-wrap[data-page="' + n + '"]');
+  const target = origWrap ? origWrap.closest('.orig-cell') : null;
+  if (target) target.scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+
+el.btnPrev.addEventListener('click', () => goToPage(state.currentPage - 1));
+el.btnNext.addEventListener('click', () => goToPage(state.currentPage + 1));
+el.pageInput.addEventListener('change', () => {
+  const n = parseInt(el.pageInput.value, 10);
+  if (!isNaN(n)) goToPage(n);
+});
+
+/* Actualiza el número de página "activo" según qué fila ocupa más
+   espacio visible en la columna original. */
+function setupScrollTracking() {
+  el.splitScroll.addEventListener('scroll', () => {
+    const wraps = el.splitRows.querySelectorAll('.page-canvas-wrap');
+    const viewRect = el.splitScroll.getBoundingClientRect();
+    let bestPage = state.currentPage;
+    let bestVisible = -1;
+    wraps.forEach((w) => {
+      const r = w.getBoundingClientRect();
+      const visible = Math.min(r.bottom, viewRect.bottom) - Math.max(r.top, viewRect.top);
+      if (visible > bestVisible) {
+        bestVisible = visible;
+        bestPage = parseInt(w.dataset.page, 10);
+      }
+    });
+    if (bestPage !== state.currentPage) {
+      state.currentPage = bestPage;
+      updateNavButtons();
+    }
+  });
+}
+
+/* ================================================================
+   12) EXPORTACIÓN DEL PDF TRADUCIDO (jsPDF)
+   Usa los bloques finales ya traducidos y filtrados (sin los
+   encabezados/pies repetidos), en el mismo orden en que se
+   muestran en el panel de traducción.
+   ================================================================ */
+el.btnExport.addEventListener('click', exportTranslatedPdf);
+
+function exportTranslatedPdf() {
+  if (state.isExporting) return;
+  if (Object.keys(state.finalBlocksCache).length === 0) {
+    showWarning('Primero traduce el documento antes de exportarlo.');
+    return;
+  }
+  if (!window.jspdf || !window.jspdf.jsPDF) {
+    showError('No se pudo cargar la librería de generación de PDF. Revisa tu conexión e inténtalo de nuevo.');
+    return;
+  }
+
+  state.isExporting = true;
+  el.btnExport.disabled = true;
+  el.exportLabel.innerHTML = '<span class="spinner-ring" style="border-color:rgba(31,111,102,.3);border-top-color:var(--accent-dark);"></span> Generando PDF…';
+
+  setTimeout(() => {
+    try {
+      const { jsPDF } = window.jspdf;
+      const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+      const marginX = 48;
+      const marginY = 56;
+      const pageWidth = doc.internal.pageSize.getWidth();
+      const usableWidth = pageWidth - marginX * 2;
+      const lineHeight = 15;
+      const pageHeight = doc.internal.pageSize.getHeight();
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(11);
+
+      for (let i = 1; i <= state.numPages; i++) {
+        if (i > 1) doc.addPage();
+        const blocks = state.finalBlocksCache[i] || [{ type: 'para', text: '(Página no traducida.)' }];
+
+        let y = marginY;
+        blocks.forEach((blk) => {
+          const isHeading = blk.type === 'heading';
+          doc.setFont('helvetica', isHeading ? 'bold' : 'normal');
+          doc.setFontSize(isHeading ? 13 : 11);
+          const stepHeight = isHeading ? 17 : lineHeight;
+          const text = blk.translatedText != null ? blk.translatedText : blk.text;
+          const lines = doc.splitTextToSize(text, usableWidth);
+
+          lines.forEach((line) => {
+            if (y > pageHeight - marginY) {
+              doc.addPage();
+              y = marginY;
+            }
+            doc.text(line, marginX, y);
+            y += stepHeight;
+          });
+          y += isHeading ? 6 : 10;
+        });
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(150);
+        doc.text('Pág. ' + i + ' / ' + state.numPages, marginX, pageHeight - 28);
+        doc.setFontSize(11);
+        doc.setTextColor(0);
+      }
+
+      const baseName = state.fileName.replace(/\.pdf$/i, '');
+      doc.save(baseName + '-traducido.pdf');
+      showSuccess('El PDF traducido se ha descargado correctamente.');
+    } catch (err) {
+      showError('Ocurrió un error al generar el PDF traducido: ' + (err.message || 'error desconocido') + '.');
+    } finally {
+      state.isExporting = false;
+      el.btnExport.disabled = false;
+      el.exportLabel.textContent = 'Descargar PDF traducido';
+    }
+  }, 20);
+}
+
+/* ================================================================
+   13) SALVAGUARDA GLOBAL
+   ================================================================ */
+window.addEventListener('error', (e) => {
+  console.error('Error no controlado:', e.error || e.message);
+});
+window.addEventListener('unhandledrejection', (e) => {
+  console.error('Promesa rechazada sin capturar:', e.reason);
+});
+</script>
+</body>
+</html>
