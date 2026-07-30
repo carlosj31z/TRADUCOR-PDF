@@ -275,8 +275,36 @@
     padding:2px 14px 0;
   }
 
+  /* ---------- Bloques de tabla / cuadro traducidos ---------- */
+  .tr-table-wrap{
+    margin:4px 0 0;padding:0 6% 0 0;overflow-x:auto;
+  }
+  .tr-table{
+    border-collapse:collapse;width:100%;font-family:'Inter',sans-serif;
+    background:var(--paper-raised);
+  }
+  .tr-table td{
+    border:1px solid var(--line-strong);
+    padding:5px 8px;vertical-align:top;
+    color:var(--ink);line-height:1.4;
+  }
+  .tr-table tr:first-child td{background:var(--accent-soft);font-weight:600;}
+
+  /* ---------- Bloques de imagen / gráfico traducidos ---------- */
+  .tr-graphic-wrap{
+    margin:4px 0 0;padding:0 6% 0 0;
+  }
+  .tr-graphic-wrap img{
+    display:block;max-width:100%;height:auto;
+    border:1px solid var(--line);border-radius:6px;background:var(--paper-raised);
+  }
+  .tr-graphic-caption{
+    font-family:'IBM Plex Mono',monospace;font-size:10px;color:var(--ink-faint);
+    margin-top:3px;
+  }
+
   @keyframes fadeIn{from{opacity:0;}to{opacity:1;}}
-  .page-canvas-wrap canvas, .tr-heading, .tr-para{animation:fadeIn .25s ease;}
+  .page-canvas-wrap canvas, .tr-heading, .tr-para, .tr-table-wrap, .tr-graphic-wrap{animation:fadeIn .25s ease;}
 
   #empty-translation{
     text-align:center;color:var(--ink-faint);font-size:13.5px;
@@ -373,8 +401,9 @@
     </div>
     <h2>Sube un archivo PDF</h2>
     <p>Arrastra tu documento aquí o selecciónalo desde tu equipo. Se traduce automáticamente
-       (pensado para inglés → español), conservando párrafos, encabezados y omitiendo lo que se repite
-       en cada página, usando un servicio de traducción gratuito — sin clave de API ni límite de uso.
+       (pensado para inglés → español), conservando párrafos, encabezados, cuadros/tablas e imágenes,
+       y omitiendo lo que se repite en cada página, usando un servicio de traducción gratuito — sin
+       clave de API ni límite de uso.
        <br>Solo se admiten archivos con extensión .pdf</p>
     <button class="btn-primary" id="btn-choose">Elegir archivo PDF</button>
     <input type="file" id="file-input" accept="application/pdf,.pdf" class="sr-only">
@@ -449,7 +478,7 @@
     <div id="split-rows"></div>
     <div id="empty-translation">
       Todavía no hay traducción. Pulsa "Traducir documento" para generarla, conservando la
-      estructura y omitiendo lo que se repite en cada página.
+      estructura (incluidos cuadros, tablas e imágenes) y omitiendo lo que se repite en cada página.
     </div>
   </div>
 </div>
@@ -854,8 +883,13 @@ function unloadOriginalPage(pageNum) {
    conserva, por bloque: la posición horizontal (x0), la posición
    vertical de inicio y fin (yTop/yBottom, en puntos PDF) y el
    tamaño de letra promedio. Con esto se puede reconstruir, en el
-   panel de traducción, una indentación, un tamaño de letra y un
-   espaciado proporcionales a los del documento original.
+   panel de traducción y en el PDF exportado, una indentación, un
+   tamaño de letra y una posición proporcionales a los del original.
+
+   Además, antes de agrupar en párrafos/encabezados, se detectan
+   tramos de líneas alineadas en columnas (cuadros/tablas) y se
+   extraen las imágenes o gráficos incrustados en la página, para que
+   ambos viajen junto al texto como bloques "table" y "graphic".
    ================================================================ */
 function extractPageBlocks(pageNum) {
   if (state.pageDataCache[pageNum]) {
@@ -870,28 +904,27 @@ function extractPageBlocks(pageNum) {
       const items = content.items.filter((it) => it.str && it.str.trim().length);
 
       if (!items.length) {
-        const data = {
-          pageWidthPt, pageHeightPt,
-          blocks: [{ type: 'para', text: '(Esta página no contiene texto extraíble — puede ser una imagen escaneada.)', x0: 0, yTop: pageHeightPt, yBottom: pageHeightPt, avgSize: 12 }]
-        };
-        state.pageDataCache[pageNum] = data;
-        return data;
+        const textBlocks = [{ type: 'para', text: '(Esta página no contiene texto extraíble — puede ser una imagen escaneada.)', x0: 0, yTop: pageHeightPt, yBottom: pageHeightPt, avgSize: 12 }];
+        return finishPageExtraction(pageNum, pageWidthPt, pageHeightPt, textBlocks);
       }
 
-      // 1) Agrupar fragmentos en líneas según su coordenada Y
+      // 1) Agrupar fragmentos en líneas según su coordenada Y, conservando
+      //    cada fragmento por separado (x0 y ancho) para poder detectar
+      //    columnas/tablas más adelante.
       const lines = [];
       let current = null;
       items.forEach((item) => {
         const y = item.transform[5];
         const x = item.transform[4];
         const size = Math.abs(item.transform[0]) || 10;
+        const width = (typeof item.width === 'number' && item.width > 0) ? item.width : (item.str.length * size * 0.5);
         if (current && Math.abs(current.y - y) < 3) {
-          current.text += item.str;
+          current.rawItems.push({ x, str: item.str, width });
           current.sizes.push(size);
           current.x0 = Math.min(current.x0, x);
         } else {
           if (current) lines.push(current);
-          current = { y, x0: x, text: item.str, sizes: [size] };
+          current = { y, x0: x, rawItems: [{ x, str: item.str, width }], sizes: [size] };
         }
       });
       if (current) lines.push(current);
@@ -905,15 +938,21 @@ function extractPageBlocks(pageNum) {
       const avgSizeAll = lines.reduce((s, l) => s + (l.sizes.reduce((a, b) => a + b, 0) / l.sizes.length), 0) / lines.length;
 
       lines.forEach((l, i) => {
-        l.text = l.text.replace(/\s+/g, ' ').trim();
         l.avgSize = l.sizes.reduce((a, b) => a + b, 0) / l.sizes.length;
+        l.segments = computeLineSegments(l.rawItems, l.avgSize);
+        l.text = l.segments.map((s) => s.text).join(' ').replace(/\s+/g, ' ').trim();
         l.isHeading = l.avgSize > avgSizeAll * 1.22 && l.text.length > 0 && l.text.length < 90;
         const gapBefore = i === 0 ? 0 : Math.abs(lines[i - 1].y - l.y);
         l.paragraphBreak = i > 0 && gapBefore > medianGap * 1.6;
       });
 
-      // 3) Agrupar líneas en bloques, conservando posición y tamaño
+      // 3) Detectar filas alineadas en columnas (tablas/cuadros) y luego
+      //    agrupar el resto de líneas en párrafos y encabezados normales,
+      //    respetando el orden original de arriba a abajo.
       const validLines = lines.filter((l) => l.text.length > 0);
+      const tableRuns = findTableRuns(validLines, pageWidthPt);
+      const runByStart = new Map(tableRuns.map((r) => [r.start, r]));
+
       const blocks = [];
       let cur = null;
       function pushCur() {
@@ -925,7 +964,17 @@ function extractPageBlocks(pageNum) {
         });
         cur = null;
       }
-      validLines.forEach((l) => {
+
+      let idx = 0;
+      while (idx < validLines.length) {
+        if (runByStart.has(idx)) {
+          pushCur();
+          const run = runByStart.get(idx);
+          blocks.push(buildTableBlock(validLines, run));
+          idx = run.end + 1;
+          continue;
+        }
+        const l = validLines[idx];
         if (l.isHeading) {
           pushCur();
           blocks.push({ type: 'heading', text: l.text, x0: l.x0, yTop: l.y, yBottom: l.y, avgSize: l.avgSize });
@@ -938,15 +987,274 @@ function extractPageBlocks(pageNum) {
           cur.x0 = Math.min(cur.x0, l.x0);
           cur.sizes.push(l.avgSize);
         }
-      });
+        idx++;
+      }
       pushCur();
 
       const finalBlocks = blocks.length ? blocks : [{ type: 'para', text: '(Esta página no contiene texto extraíble.)', x0: 0, yTop: pageHeightPt, yBottom: pageHeightPt, avgSize: 12 }];
-      const data = { pageWidthPt, pageHeightPt, blocks: finalBlocks };
-      state.pageDataCache[pageNum] = data;
-      return data;
+      return finishPageExtraction(pageNum, pageWidthPt, pageHeightPt, finalBlocks);
     });
   });
+}
+
+/* Añade (si las hay) las imágenes/gráficos detectados en la página a
+   los bloques de texto, reordena todo de arriba a abajo según su
+   posición vertical real y guarda el resultado en caché. Si la
+   extracción de gráficos falla por cualquier motivo, la página
+   simplemente se queda con sus bloques de texto — nunca se pierde la
+   traducción por un problema al recortar una imagen. */
+function finishPageExtraction(pageNum, pageWidthPt, pageHeightPt, textBlocks) {
+  return extractPageGraphics(pageNum, pageWidthPt, pageHeightPt).catch(() => []).then((graphicBlocks) => {
+    const merged = graphicBlocks.length
+      ? textBlocks.concat(graphicBlocks).sort((a, b) => b.yTop - a.yTop)
+      : textBlocks;
+    const data = { pageWidthPt, pageHeightPt, blocks: merged };
+    state.pageDataCache[pageNum] = data;
+    return data;
+  });
+}
+
+/* ------------------------------------------------------------------
+   Divide los fragmentos de una misma línea en "segmentos" (columnas)
+   cuando hay un hueco horizontal notablemente mayor al espaciado
+   normal entre caracteres. Esto es lo que permite distinguir una
+   línea de texto corrido de una fila de una tabla con varias columnas.
+   ------------------------------------------------------------------ */
+function computeLineSegments(rawItems, avgSize) {
+  const sorted = rawItems.slice().sort((a, b) => a.x - b.x);
+  const gapThreshold = Math.max(avgSize * 1.6, 9);
+  const segments = [];
+  let seg = null;
+  let prevEnd = null;
+  sorted.forEach((it) => {
+    const gap = prevEnd === null ? 0 : it.x - prevEnd;
+    if (seg && gap > gapThreshold) {
+      segments.push(seg);
+      seg = null;
+    }
+    if (!seg) seg = { x0: it.x, text: it.str };
+    else seg.text += it.str;
+    prevEnd = it.x + it.width;
+  });
+  if (seg) segments.push(seg);
+  return segments
+    .map((s) => Object.assign({}, s, { text: s.text.replace(/\s+/g, ' ').trim() }))
+    .filter((s) => s.text.length);
+}
+
+/* ¿Se corresponden razonablemente las columnas de dos filas candidatas
+   a formar parte de la misma tabla? Se compara la cantidad de columnas
+   (con algo de tolerancia) y que sus posiciones horizontales de inicio
+   coincidan dentro de un margen. */
+function segmentsAlign(lineA, lineB, pageWidthPt) {
+  if (Math.abs(lineA.segments.length - lineB.segments.length) > 1) return false;
+  const tol = Math.max(pageWidthPt * 0.025, 12);
+  const n = Math.min(lineA.segments.length, lineB.segments.length);
+  let aligned = 0;
+  for (let k = 0; k < n; k++) {
+    if (Math.abs(lineA.segments[k].x0 - lineB.segments[k].x0) <= tol) aligned++;
+  }
+  return aligned >= Math.max(2, Math.ceil(n * 0.6));
+}
+
+/* Recorre las líneas de la página buscando tramos de 2 o más filas
+   consecutivas con al menos 2 columnas alineadas entre sí: eso es lo
+   que se trata como una tabla/cuadro. */
+function findTableRuns(validLines, pageWidthPt) {
+  const runs = [];
+  let i = 0;
+  while (i < validLines.length) {
+    if (validLines[i].segments.length >= 2) {
+      let j = i + 1;
+      while (j < validLines.length && validLines[j].segments.length >= 2 && segmentsAlign(validLines[i], validLines[j], pageWidthPt)) {
+        j++;
+      }
+      const runLen = j - i;
+      if (runLen >= 2) {
+        runs.push({ start: i, end: j - 1 });
+        i = j;
+        continue;
+      }
+    }
+    i++;
+  }
+  return runs;
+}
+
+/* Construye el bloque de tipo "table" a partir de un tramo de líneas ya
+   detectado, usando como referencia de columnas la fila con más
+   segmentos (para no perder columnas que falten en alguna fila). */
+function buildTableBlock(validLines, run) {
+  const runLines = validLines.slice(run.start, run.end + 1);
+  let reference = runLines[0].segments;
+  runLines.forEach((l) => { if (l.segments.length > reference.length) reference = l.segments; });
+  const columnX = reference.map((s) => s.x0);
+
+  const rows = runLines.map((l) => {
+    const rowCells = new Array(columnX.length).fill('');
+    l.segments.forEach((seg) => {
+      let bestIdx = 0, bestDist = Infinity;
+      columnX.forEach((cx, ci) => {
+        const d = Math.abs(cx - seg.x0);
+        if (d < bestDist) { bestDist = d; bestIdx = ci; }
+      });
+      rowCells[bestIdx] = rowCells[bestIdx] ? (rowCells[bestIdx] + ' ' + seg.text) : seg.text;
+    });
+    return rowCells;
+  });
+
+  return {
+    type: 'table',
+    rows,
+    columnX,
+    x0: Math.min.apply(null, columnX),
+    yTop: runLines[0].y,
+    yBottom: runLines[runLines.length - 1].y,
+    avgSize: runLines.reduce((s, l) => s + l.avgSize, 0) / runLines.length,
+  };
+}
+
+/* ================================================================
+   5b) EXTRACCIÓN DE IMÁGENES / GRÁFICOS INCRUSTADOS
+   ------------------------------------------------------------------
+   pdf.js no da directamente la posición de cada imagen: hay que
+   recorrer la lista de operadores de dibujo de la página y llevar la
+   cuenta de la matriz de transformación acumulada (los operadores de
+   guardar/restaurar estado y de transformar) para saber dónde cae, en
+   coordenadas del PDF, cada operación de "pintar imagen".
+
+   En vez de decodificar los bytes crudos de la imagen (fràgil y
+   dependiente de la versión de pdf.js), una vez se conoce esa
+   posición se renderiza la página completa una sola vez a un canvas
+   auxiliar y se recorta de ahí la región correspondiente — igual que
+   se haría con unas tijeras sobre una copia impresa de la página.
+
+   Es una extracción best-effort: si una página tiene un caso que no
+   se puede interpretar bien (formularios anidados, imágenes muy
+   rotadas, etc.) simplemente se omite esa página sin afectar al resto
+   de la traducción.
+   ================================================================ */
+const GRAPHICS_LIMITS = {
+  MAX_PER_PAGE: 8,
+  MIN_SIZE_PT: 18,        // ignora iconos/viñetas decorativas muy pequeñas
+  MAX_OPLIST_LEN: 20000,  // salvaguarda ante páginas con dibujo vectorial excesivo
+  EXTRACTION_SCALE: 1.8,
+};
+
+function combineMatrix(m1, m2) {
+  // Combina dos matrices afines 2D [a,b,c,d,e,f] asumiendo que m1 se
+  // aplica primero y m2 después (igual que el operador "cm" del PDF).
+  return [
+    m1[0] * m2[0] + m1[1] * m2[2],
+    m1[0] * m2[1] + m1[1] * m2[3],
+    m1[2] * m2[0] + m1[3] * m2[2],
+    m1[2] * m2[1] + m1[3] * m2[3],
+    m1[4] * m2[0] + m1[5] * m2[2] + m2[4],
+    m1[4] * m2[1] + m1[5] * m2[3] + m2[5],
+  ];
+}
+function applyMatrixPoint(m, x, y) {
+  return [x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]];
+}
+
+async function extractPageGraphics(pageNum, pageWidthPt, pageHeightPt) {
+  if (!window.pdfjsLib || !pdfjsLib.OPS) return [];
+  let page;
+  try {
+    page = await state.pdfDoc.getPage(pageNum);
+  } catch (e) { return []; }
+
+  let opList;
+  try {
+    opList = await page.getOperatorList();
+  } catch (e) { return []; }
+  if (!opList || !opList.fnArray || opList.fnArray.length > GRAPHICS_LIMITS.MAX_OPLIST_LEN) return [];
+
+  const OPS = pdfjsLib.OPS;
+  const IMAGE_OPS = [OPS.paintImageXObject, OPS.paintJpegXObject, OPS.paintImageXObjectRepeat].filter((v) => v !== undefined);
+
+  let ctm = [1, 0, 0, 1, 0, 0];
+  const stack = [];
+  const boxes = [];
+
+  for (let i = 0; i < opList.fnArray.length; i++) {
+    const op = opList.fnArray[i];
+    if (op === OPS.save) {
+      stack.push(ctm.slice());
+    } else if (op === OPS.restore) {
+      ctm = stack.pop() || ctm;
+    } else if (op === OPS.transform) {
+      const m = opList.argsArray[i];
+      if (Array.isArray(m) && m.length === 6) ctm = combineMatrix(m, ctm);
+    } else if (IMAGE_OPS.indexOf(op) !== -1) {
+      const corners = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([x, y]) => applyMatrixPoint(ctm, x, y));
+      const xs = corners.map((c) => c[0]);
+      const ys = corners.map((c) => c[1]);
+      const minX = Math.min.apply(null, xs), maxX = Math.max.apply(null, xs);
+      const minY = Math.min.apply(null, ys), maxY = Math.max.apply(null, ys);
+      const w = maxX - minX, h = maxY - minY;
+      if (w >= GRAPHICS_LIMITS.MIN_SIZE_PT && h >= GRAPHICS_LIMITS.MIN_SIZE_PT) {
+        boxes.push({ minX, maxX, minY, maxY });
+      }
+      if (boxes.length >= GRAPHICS_LIMITS.MAX_PER_PAGE * 3) break;
+    }
+  }
+  if (!boxes.length) return [];
+
+  // Descarta cajas casi duplicadas (el mismo gráfico pintado varias veces)
+  const deduped = [];
+  boxes.forEach((b) => {
+    const dup = deduped.some((d) =>
+      Math.abs(d.minX - b.minX) < 4 && Math.abs(d.minY - b.minY) < 4 &&
+      Math.abs(d.maxX - b.maxX) < 4 && Math.abs(d.maxY - b.maxY) < 4
+    );
+    if (!dup) deduped.push(b);
+  });
+  const finalBoxes = deduped.slice(0, GRAPHICS_LIMITS.MAX_PER_PAGE);
+
+  let viewport, renderCanvas;
+  try {
+    viewport = page.getViewport({ scale: GRAPHICS_LIMITS.EXTRACTION_SCALE });
+    renderCanvas = document.createElement('canvas');
+    renderCanvas.width = viewport.width;
+    renderCanvas.height = viewport.height;
+    await page.render({ canvasContext: renderCanvas.getContext('2d'), viewport }).promise;
+  } catch (e) {
+    return [];
+  }
+
+  const graphics = [];
+  finalBoxes.forEach((b) => {
+    try {
+      const p1 = viewport.convertToViewportPoint(b.minX, b.minY);
+      const p2 = viewport.convertToViewportPoint(b.maxX, b.maxY);
+      const cropX = Math.max(0, Math.min(p1[0], p2[0]));
+      const cropYTop = Math.max(0, Math.min(p1[1], p2[1]));
+      const cropW = Math.min(renderCanvas.width - cropX, Math.abs(p2[0] - p1[0]));
+      const cropH = Math.min(renderCanvas.height - cropYTop, Math.abs(p2[1] - p1[1]));
+      if (cropW < 4 || cropH < 4) return;
+
+      const cropCanvas = document.createElement('canvas');
+      cropCanvas.width = Math.round(cropW);
+      cropCanvas.height = Math.round(cropH);
+      cropCanvas.getContext('2d').drawImage(
+        renderCanvas, cropX, cropYTop, cropW, cropH, 0, 0, cropCanvas.width, cropCanvas.height
+      );
+      const dataUrl = cropCanvas.toDataURL('image/png');
+
+      graphics.push({
+        type: 'graphic',
+        x0: b.minX,
+        yTop: b.maxY,
+        yBottom: b.minY,
+        widthPt: b.maxX - b.minX,
+        heightPt: b.maxY - b.minY,
+        dataUrl,
+      });
+    } catch (e) { /* se descarta este gráfico puntual, no afecta al resto */ }
+  });
+
+  return graphics;
 }
 
 /* ================================================================
@@ -959,7 +1267,8 @@ function extractPageBlocks(pageNum) {
    los números por "#", para que "Página 3" y "Página 4" cuenten
    como el mismo patrón) aparece en el borde de una proporción
    suficiente de páginas, se considera una marca repetida del PDF
-   y se excluye de la traducción y de la exportación.
+   y se excluye de la traducción y de la exportación. Las tablas y
+   los gráficos nunca se tratan como repetidos (no tienen `.text`).
    ================================================================ */
 function normalizeSig(text) {
   return text.toLowerCase().trim().replace(/\d+/g, '#').replace(/\s+/g, ' ');
@@ -973,6 +1282,7 @@ function detectRepeatedSignatures(pagesData, total) {
     const edgeIdxs = new Set([0, 1, blocks.length - 1, blocks.length - 2]);
     edgeIdxs.forEach((idx) => {
       if (idx < 0 || idx >= blocks.length) return;
+      if (typeof blocks[idx].text !== 'string') return; // tablas/gráficos: se ignoran aquí
       const sig = normalizeSig(blocks[idx].text);
       if (sig.replace(/#/g, '').trim().length < 2) return; // evita firmas triviales (solo números)
       if (!freq.has(sig)) freq.set(sig, new Set());
@@ -990,7 +1300,10 @@ function detectRepeatedSignatures(pagesData, total) {
    bloque restante (para que la posición proporcional en el panel
    de traducción no herede huecos de bloques que ya no están). */
 function buildDisplayBlocks(data, repeatedSignatures) {
-  const kept = data.blocks.filter((b) => !repeatedSignatures.has(normalizeSig(b.text)));
+  const kept = data.blocks.filter((b) => {
+    if (typeof b.text !== 'string') return true; // las tablas/gráficos nunca se filtran aquí
+    return !repeatedSignatures.has(normalizeSig(b.text));
+  });
   let prevBottom = null;
   return kept.map((b, idx) => {
     let gapBeforePt;
@@ -1023,6 +1336,13 @@ function buildDisplayBlocks(data, repeatedSignatures) {
    en paralelo por página, ver FREE_TRANSLATE.CONCURRENCY) en vez de
    agruparse en un solo lote, porque estos endpoints traducen texto
    plano y no aceptan un arreglo estructurado como el usado antes.
+
+   Los bloques de tipo "table" no tienen `.text`, sino `.rows` (una
+   matriz de celdas): se traduce cada celda no vacía por separado y se
+   reconstruye la tabla con el mismo número de filas/columnas, para
+   que en el panel y en el PDF exportado se vea como un cuadro real y
+   no como texto corrido. Los bloques "graphic" no llevan texto propio
+   y se copian tal cual (solo viaja la imagen recortada).
    ================================================================ */
 
 /* Divide un texto largo en fragmentos que quepan cómodamente en una
@@ -1116,13 +1436,45 @@ async function mapWithConcurrency(items, limit, mapper) {
   return results;
 }
 
+/* Traduce un bloque de tipo "table": recorre TODAS las celdas de
+   TODAS las filas como una lista plana (para poder repartirlas con
+   el mismo límite de concurrencia que el resto de bloques) y luego
+   reconstruye la matriz de filas/columnas original con las celdas ya
+   traducidas en su mismo lugar. Las celdas vacías no se envían a
+   traducir — se dejan vacías tal cual. */
+async function translateTableBlock(block, targetLang) {
+  const flatCells = [];
+  block.rows.forEach((row, r) => {
+    row.forEach((cellText, c) => {
+      flatCells.push({ r, c, text: cellText });
+    });
+  });
+
+  const translatedFlat = await mapWithConcurrency(
+    flatCells, FREE_TRANSLATE.CONCURRENCY,
+    (cell) => translateBlockText(cell.text, targetLang)
+  );
+
+  const translatedRows = block.rows.map((row) => row.slice());
+  flatCells.forEach((cell, i) => {
+    translatedRows[cell.r][cell.c] = translatedFlat[i];
+  });
+
+  return Object.assign({}, block, { translatedRows });
+}
+
 async function translatePageBlocks(displayBlocks, targetLang) {
   if (!displayBlocks.length) return [];
-  const translatedTexts = await mapWithConcurrency(
-    displayBlocks, FREE_TRANSLATE.CONCURRENCY,
-    (b) => translateBlockText(b.text, targetLang)
-  );
-  return displayBlocks.map((b, i) => Object.assign({}, b, { translatedText: translatedTexts[i] }));
+  return mapWithConcurrency(displayBlocks, FREE_TRANSLATE.CONCURRENCY, async (b) => {
+    if (b.type === 'table') {
+      return translateTableBlock(b, targetLang);
+    }
+    if (b.type === 'graphic') {
+      return b; // los gráficos viajan tal cual, no llevan texto propio
+    }
+    const translatedText = await translateBlockText(b.text, targetLang);
+    return Object.assign({}, b, { translatedText });
+  });
 }
 
 /* ================================================================
@@ -1208,7 +1560,7 @@ async function translateWholeDocument(targetLang) {
     if (state.hadTranslationErrors) {
       showWarning('El documento se tradujo, pero algunos fragmentos no se pudieron traducir y se dejaron en su idioma original.');
     } else {
-      showSuccess('Traducción completada para las ' + total + ' páginas, conservando la estructura del original.');
+      showSuccess('Traducción completada para las ' + total + ' páginas, conservando la estructura del original (incluidos cuadros e imágenes).');
     }
   } catch (err) {
     showError('Ocurrió un error inesperado durante la traducción: ' + (err && err.message ? err.message : 'error desconocido') + '.');
@@ -1242,6 +1594,12 @@ function setProgress(fraction) {
    a la del original; lo que se conserva es la posición y el tamaño
    RELATIVOS dentro de cada página, que es lo que realmente permite
    comparar "esto es un título", "esto está sangrado", etc.
+
+   Los bloques "table" se dibujan como una tabla HTML real (<table>)
+   con el mismo número de filas y columnas que se detectó en el
+   original, y los bloques "graphic" como una <img> con la imagen ya
+   recortada del PDF — así el panel de traducción deja de ser solo
+   texto plano y refleja los cuadros e imágenes del documento.
    ================================================================ */
 function renderTranslatedRow(pageNum, data, displayBlocks) {
   const cell = el.splitRows.querySelector('.tr-cell[data-page="' + pageNum + '"]');
@@ -1261,6 +1619,14 @@ function renderTranslatedRow(pageNum, data, displayBlocks) {
     inner.appendChild(empty);
   } else {
     displayBlocks.forEach((b) => {
+      if (b.type === 'table') {
+        inner.appendChild(buildTranslatedTableNode(b, data));
+        return;
+      }
+      if (b.type === 'graphic') {
+        inner.appendChild(buildTranslatedGraphicNode(b, data));
+        return;
+      }
       const node = document.createElement(b.type === 'heading' ? 'h3' : 'p');
       node.className = b.type === 'heading' ? 'tr-heading' : 'tr-para';
       // Proporciones respecto al ancho de página (se convierten a px al aplicar el layout)
@@ -1280,12 +1646,62 @@ function renderTranslatedRow(pageNum, data, displayBlocks) {
   applyProportionalSizing(inner);
 }
 
+/* Construye el nodo <table> traducido de un bloque "table": mismas
+   filas/columnas que el cuadro original, con el texto ya traducido
+   (o el original en las celdas que no se pudieron traducir). La
+   primera fila se resalta, ya que en la inmensa mayoría de cuadros y
+   tablas de un documento corresponde a los encabezados de columna. */
+function buildTranslatedTableNode(b, data) {
+  const wrap = document.createElement('div');
+  wrap.className = 'tr-table-wrap';
+  wrap.dataset.fontPct = String(Math.min(7, Math.max(1.5, (b.avgSize / data.pageWidthPt) * 100)));
+  wrap.dataset.gapPct = String(Math.min(16, (b.gapBeforePt / data.pageWidthPt) * 100));
+  wrap.style.marginLeft = Math.min(42, Math.max(0, (b.x0 / data.pageWidthPt) * 100)).toFixed(2) + '%';
+
+  const table = document.createElement('table');
+  table.className = 'tr-table';
+  const rows = b.translatedRows || b.rows;
+  rows.forEach((row) => {
+    const tr = document.createElement('tr');
+    row.forEach((cellText) => {
+      const td = document.createElement('td');
+      td.textContent = cellText || '';
+      tr.appendChild(td);
+    });
+    table.appendChild(tr);
+  });
+
+  wrap.appendChild(table);
+  return wrap;
+}
+
+/* Construye el nodo <img> traducido de un bloque "graphic": la imagen
+   ya viene recortada del PDF original en dataUrl, así que solo hace
+   falta posicionarla proporcionalmente igual que el resto de bloques. */
+function buildTranslatedGraphicNode(b, data) {
+  const wrap = document.createElement('div');
+  wrap.className = 'tr-graphic-wrap';
+  wrap.dataset.fontPct = '0';
+  wrap.dataset.gapPct = String(Math.min(16, (b.gapBeforePt / data.pageWidthPt) * 100));
+  wrap.style.marginLeft = Math.min(42, Math.max(0, (b.x0 / data.pageWidthPt) * 100)).toFixed(2) + '%';
+  wrap.style.width = Math.min(94, Math.max(6, (b.widthPt / data.pageWidthPt) * 100)).toFixed(2) + '%';
+
+  const img = document.createElement('img');
+  img.src = b.dataUrl;
+  img.alt = 'Imagen del documento original';
+  wrap.appendChild(img);
+
+  return wrap;
+}
+
 /* Convierte las proporciones (% de ancho de página) guardadas en
    cada bloque a tamaños en píxeles, según el ancho actual de su
    contenedor. Se vuelve a llamar cada vez que cambia el ancho de
    la columna (al arrastrar el divisor o al redimensionar la
    ventana), para que el texto traducido se reescale igual que lo
-   haría una página real. */
+   haría una página real. Los bloques "table" reescalan el tamaño de
+   letra de sus celdas; los "graphic" no llevan tamaño de letra
+   propio y solo heredan el espacio superior. */
 function applyProportionalSizing(inner) {
   const width = inner.clientWidth || 1;
   // En pantallas angostas la columna traducida ocupa casi todo el ancho
@@ -1297,8 +1713,14 @@ function applyProportionalSizing(inner) {
     if (!node.dataset || node.dataset.fontPct === undefined) continue;
     const fontPx = (parseFloat(node.dataset.fontPct) / 100) * width;
     const gapPx = (parseFloat(node.dataset.gapPct) / 100) * width;
-    node.style.fontSize = Math.max(minFontPx, fontPx).toFixed(1) + 'px';
+    const cappedFontPx = Math.max(minFontPx, fontPx);
     node.style.marginTop = Math.max(2, gapPx).toFixed(1) + 'px';
+    if (node.classList.contains('tr-table-wrap')) {
+      const table = node.querySelector('.tr-table');
+      if (table) table.style.fontSize = cappedFontPx.toFixed(1) + 'px';
+    } else if (!node.classList.contains('tr-graphic-wrap')) {
+      node.style.fontSize = cappedFontPx.toFixed(1) + 'px';
+    }
   }
 }
 
@@ -1412,9 +1834,108 @@ function setupScrollTracking() {
    12) EXPORTACIÓN DEL PDF TRADUCIDO (jsPDF)
    Usa los bloques finales ya traducidos y filtrados (sin los
    encabezados/pies repetidos), en el mismo orden en que se
-   muestran en el panel de traducción.
+   muestran en el panel de traducción. Los bloques "table" se
+   dibujan como un cuadro real, con líneas de celda y el texto de
+   cada celda envuelto dentro de su columna; los "graphic" insertan
+   la imagen recortada tal cual, escalada al ancho disponible.
    ================================================================ */
 el.btnExport.addEventListener('click', exportTranslatedPdf);
+
+/* Dibuja un bloque de tipo tabla en el PDF exportado: reparte el
+   ancho disponible entre las columnas detectadas (usando su posición
+   horizontal original como pista, con un mínimo por columna),
+   ajusta el texto de cada celda a su ancho, y dibuja las líneas de
+   la cuadrícula alrededor de cada celda para que se vea como un
+   cuadro real y no como texto suelto. Devuelve la nueva posición Y. */
+function drawTableBlockInPdf(doc, blk, marginX, usableWidth, y, pageHeight, marginY) {
+  const rows = blk.translatedRows || blk.rows;
+  if (!rows || !rows.length) return y;
+  const numCols = rows[0].length;
+
+  // Reparte el ancho de forma proporcional a las posiciones x0 originales
+  // de cada columna cuando existen; si no, reparte en partes iguales.
+  let colWidths;
+  if (blk.columnX && blk.columnX.length === numCols) {
+    const gaps = blk.columnX.map((x, i) =>
+      i < numCols - 1 ? Math.max(20, blk.columnX[i + 1] - x) : Math.max(20, usableWidth / numCols)
+    );
+    const totalGap = gaps.reduce((a, b) => a + b, 0);
+    colWidths = gaps.map((g) => Math.max(40, (g / totalGap) * usableWidth));
+    const totalW = colWidths.reduce((a, b) => a + b, 0);
+    colWidths = colWidths.map((w) => (w / totalW) * usableWidth);
+  } else {
+    colWidths = new Array(numCols).fill(usableWidth / numCols);
+  }
+
+  const cellPad = 4;
+  const fontSize = 9;
+  doc.setFontSize(fontSize);
+  doc.setFont('helvetica', 'normal');
+
+  rows.forEach((row, rowIdx) => {
+    // Calcula, para cada celda de la fila, sus líneas envueltas y la
+    // altura máxima resultante entre todas las columnas de esa fila.
+    const cellLines = row.map((cellText, c) => {
+      const w = Math.max(20, colWidths[c] - cellPad * 2);
+      return doc.splitTextToSize(String(cellText || ''), w);
+    });
+    const rowLineCount = Math.max.apply(null, cellLines.map((ls) => ls.length || 1));
+    const rowHeight = rowLineCount * (fontSize + 3) + cellPad * 2;
+
+    if (y + rowHeight > pageHeight - marginY) {
+      doc.addPage();
+      y = marginY;
+    }
+
+    let x = marginX;
+    const rowTopY = y;
+    if (rowIdx === 0) doc.setFont('helvetica', 'bold'); else doc.setFont('helvetica', 'normal');
+    row.forEach((cellText, c) => {
+      const w = colWidths[c];
+      doc.rect(x, rowTopY, w, rowHeight);
+      const lines = cellLines[c];
+      let ty = rowTopY + cellPad + fontSize * 0.8;
+      lines.forEach((line) => {
+        doc.text(line, x + cellPad, ty);
+        ty += fontSize + 3;
+      });
+      x += w;
+    });
+    doc.setFont('helvetica', 'normal');
+
+    y = rowTopY + rowHeight;
+  });
+
+  return y + 10;
+}
+
+/* Dibuja un bloque de tipo imagen en el PDF exportado: escala la
+   imagen recortada al ancho disponible de la página (o a su ancho
+   proporcional original si es menor) manteniendo la proporción, y
+   salta de página si no cabe entera en el espacio restante. */
+function drawGraphicBlockInPdf(doc, blk, marginX, usableWidth, y, pageHeight, marginY, pageWidthPt) {
+  if (!blk.dataUrl) return y;
+  const propWidth = Math.min(usableWidth, (blk.widthPt / pageWidthPt) * usableWidth * 1.4);
+  const drawWidth = Math.max(60, propWidth);
+  const ratio = (blk.heightPt && blk.widthPt) ? (blk.heightPt / blk.widthPt) : 0.6;
+  let drawHeight = drawWidth * ratio;
+  const maxAvailable = pageHeight - marginY * 2;
+  if (drawHeight > maxAvailable) {
+    const scale = maxAvailable / drawHeight;
+    drawHeight *= scale;
+  }
+
+  if (y + drawHeight > pageHeight - marginY) {
+    doc.addPage();
+    y = marginY;
+  }
+
+  try {
+    doc.addImage(blk.dataUrl, 'PNG', marginX, y, drawWidth, drawHeight);
+  } catch (e) { /* si la imagen no se puede insertar, se omite sin romper el resto del PDF */ }
+
+  return y + drawHeight + 12;
+}
 
 function exportTranslatedPdf() {
   if (state.isExporting) return;
@@ -1448,9 +1969,23 @@ function exportTranslatedPdf() {
       for (let i = 1; i <= state.numPages; i++) {
         if (i > 1) doc.addPage();
         const blocks = state.finalBlocksCache[i] || [{ type: 'para', text: '(Página no traducida.)' }];
+        const pageDataForImg = state.pageDataCache[i];
+        const pageWidthPt = pageDataForImg ? pageDataForImg.pageWidthPt : pageWidth;
 
         let y = marginY;
+        doc.setDrawColor(180);
+        doc.setLineWidth(0.6);
+
         blocks.forEach((blk) => {
+          if (blk.type === 'table') {
+            y = drawTableBlockInPdf(doc, blk, marginX, usableWidth, y, pageHeight, marginY);
+            return;
+          }
+          if (blk.type === 'graphic') {
+            y = drawGraphicBlockInPdf(doc, blk, marginX, usableWidth, y, pageHeight, marginY, pageWidthPt);
+            return;
+          }
+
           const isHeading = blk.type === 'heading';
           doc.setFont('helvetica', isHeading ? 'bold' : 'normal');
           doc.setFontSize(isHeading ? 13 : 11);
@@ -1479,7 +2014,7 @@ function exportTranslatedPdf() {
 
       const baseName = state.fileName.replace(/\.pdf$/i, '');
       doc.save(baseName + '-traducido.pdf');
-      showSuccess('El PDF traducido se ha descargado correctamente.');
+      showSuccess('El PDF traducido se ha descargado correctamente, con cuadros e imágenes incluidos.');
     } catch (err) {
       showError('Ocurrió un error al generar el PDF traducido: ' + (err.message || 'error desconocido') + '.');
     } finally {
